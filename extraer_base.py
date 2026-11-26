@@ -301,10 +301,12 @@ REGLAS_MES = {
     #   Tienda Perfecta: 90%-100% paga 100%; 60%-89% paga 60%
     #   Ventas: paga según cumplimiento desde el 70%
     #   FC & DV: devoluciones < 1,5% y fechas cortas reportadas al 100%
+    # Octubre 2026 (liquidación corregida del 30/oct): llaves desde 80% pagan el 100%
+    #   ($250.000) y desde 60% el 60% ($150.000); Tienda Perfecta paga 100% desde 85%.
     "2026-10": {
-        "niveles": [{"desde": 95, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "niveles": [{"desde": 80, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
         "pesos": {"tp": 0.5, "ventas": 0.2, "fcdv": 0.3},
-        "tp": [{"desde": 90, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "tp": [{"desde": 85, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
         "ventas": TRAMOS_VENTAS_PROPORCIONAL,
         "fcdv": TRAMOS_SOLO_100,
         # Se dejan de marcar solos cuando el Excel trae los datos (liquidación final)
@@ -358,7 +360,7 @@ def describir_llaves(reglas):
 MESES_LIDERES_COPIADOS = set()
 
 
-def quitar_meses_copiados(union, log=print):
+def quitar_meses_copiados(union, log=print, versiones=None):
     """
     Si la hoja de líderes y supervisores de un mes trae exactamente los mismos
     valores que el mes anterior, es una copia sin actualizar: ese mes no se
@@ -376,8 +378,18 @@ def quitar_meses_copiados(union, log=print):
         x[cols] = x[cols].apply(pd.to_numeric, errors="coerce").round(2)
         return x.sort_values(["cargo", "nombre"]).astype(str).reset_index(drop=True)
 
+    def firma_de(df, m):
+        x = df[df["mes_orden"] == m][["cargo", "nombre"] + cols].copy()
+        x[cols] = x[cols].apply(pd.to_numeric, errors="coerce").round(2)
+        return x.sort_values(["cargo", "nombre"]).astype(str).reset_index(drop=True)
+
     for anterior, mes in zip(meses, meses[1:]):
-        if firma(mes).equals(firma(anterior)):
+        # Igual al mes anterior cargado, o a cualquier versión anterior de ese mes
+        # (p. ej. la preliquidación de avance que luego se corrigió)
+        iguales = firma(mes).equals(firma(anterior)) or any(
+            firma_de(v, anterior).equals(firma(mes)) for v in (versiones or [])
+            if anterior in set(v["mes_orden"].dropna().astype(int)))
+        if iguales:
             MESES_LIDERES_COPIADOS.add(mes)
             nombre = f"{NOMBRES_MES[mes % 100]} {mes // 100}"
             log(f"⚠️  La hoja de líderes y supervisores de {nombre} es igual a la de "
@@ -1278,8 +1290,11 @@ def cargar_todas(mostrar=True):
         )
 
     union = {}
+    versiones_lideres = []   # todas las hojas de líderes leídas, incluso las reemplazadas
     for archivo in archivos:
         _, bases = cargar_preliquidacion(archivo, mostrar)
+        if bases.get("LIDERES") is not None and len(bases["LIDERES"]):
+            versiones_lideres.append(bases["LIDERES"])
         for clave, df in bases.items():
             if clave in union and len(df):
                 meses_nuevos = set(df["mes_orden"].unique())
@@ -1292,7 +1307,7 @@ def cargar_todas(mostrar=True):
             else:
                 union[clave] = df
 
-    quitar_meses_copiados(union, log)
+    quitar_meses_copiados(union, log, versiones_lideres)
     union["REGLAS"] = construir_reglas(union)
     for _, fila in union["REGLAS"].iterrows():
         log(f"📐 Reglas {fila['mes']}: comisiona con {describir_llaves(fila['reglas'])}")
