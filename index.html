@@ -4726,11 +4726,23 @@ function prepararRotacion(){
   if(inicio) for(let k = inicio.slice(0, 7); k <= ROT.corte.slice(0, 7); k = rotSiguiente(k)) ROT.mesesTodos.push(k);
   const [a, m, d] = ROT.corte.split('-').map(Number);
   ROT.mesParcial = ROT.corte && d < new Date(a, m, 0).getDate() ? ROT.corte.slice(0, 7) : '';
+  ROT.promTotal = null;
+  ROT.promTotal = Object.fromEntries(serieRotacion(f).map(p => [p.k, p.promReal]));
   ROT.cargosTodos = [...new Set(f.map(x => x.cargo_cliente).filter(Boolean))].sort();
   ROT.regionalesTodas = [...new Set(f.map(x => x.regional).filter(Boolean))].sort();
 }
 
 // Serie mensual de un grupo de vínculos
+// Planta base para el índice de rotación (definida por la cuenta).
+// Los meses que no estén aquí usan el promedio real de activos (inicio y cierre).
+const ROT_BASE = [
+  { desde: '2026-02', hasta: '2026-09', activos: 203 },
+  { desde: '2026-10', hasta: '2026-12', activos: 214 }
+];
+const rotBaseMes = k => (ROT_BASE.find(b => k >= b.desde && k <= b.hasta) || {}).activos || null;
+const rotTextoBase = () => ROT_BASE.map(b => `${formatNumber(b.activos)} en ${ROT_MES[b.desde.slice(5) - 1]}–${rotMesLabel(b.hasta)}`).join(' · ');
+
+// Con filtros (regional, cargo…), la planta base se reparte según el peso real del grupo ese mes
 function serieRotacion(lista){
   return ROT.mesesTodos.map(k => {
     const fin = `${k}-31`, finPrevio = `${rotAnterior(k)}-31`;
@@ -4741,8 +4753,9 @@ function serieRotacion(lista){
       if(f.fecha_ingreso && f.fecha_ingreso.slice(0, 7) === k) ing++;
       if(f.fecha_retiro && f.fecha_retiro.slice(0, 7) === k){ ret++; if(f.tipo_retiro === 'Voluntario') vol++; }
     });
-    const prom = (ini + cierre) / 2;
-    return { k, ini, fin: cierre, ing, ret, vol, prom, rot: prom ? ret / prom * 100 : null };
+    const promReal = (ini + cierre) / 2, base = rotBaseMes(k), total = ROT.promTotal && ROT.promTotal[k];
+    const prom = base && total ? promReal * base / total : promReal;
+    return { k, ini, fin: cierre, ing, ret, vol, prom, promReal, rot: prom ? ret / prom * 100 : null };
   });
 }
 // Indicadores de un grupo en los meses elegidos
@@ -4751,7 +4764,7 @@ function resumenRotacion(lista, meses){
   const ret = sel.reduce((s, p) => s + p.ret, 0), vol = sel.reduce((s, p) => s + p.vol, 0);
   const prom = sel.length ? sel.reduce((s, p) => s + p.prom, 0) / sel.length : 0;
   return { sel, ret, vol, ing: sel.reduce((s, p) => s + p.ing, 0), prom,
-    // Índice mensual: retiros del periodo ÷ activos promedio ÷ número de meses (comparable entre periodos)
+    // Índice mensual: retiros del periodo ÷ planta base ÷ número de meses (comparable entre periodos)
     rot: prom ? ret / prom / sel.length * 100 : null, rotVol: prom ? vol / prom / sel.length * 100 : null,
     rotAcum: prom ? ret / prom * 100 : null,
     ini: sel.length ? sel[0].ini : 0, fin: sel.length ? sel[sel.length - 1].fin : 0 };
@@ -4823,13 +4836,13 @@ function pintarRotacion(){
   const signo = n => n > 0 ? `<b class="acc-sube">+${formatNumber(n)}</b>` : n < 0 ? `<b class="acc-baja">−${formatNumber(-n)}</b>` : '<b>sin cambio</b>';
   const kpis = [
     kpi(TONO.azul, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-      formatNumber(T.fin), 'Activos al cierre', [`${signo(variacion)} frente al inicio (${formatNumber(T.ini)})`, `Promedio del periodo: <b>${formatNumber(T.prom)}</b>`]),
+      formatNumber(T.fin), 'Activos al cierre', [`${signo(variacion)} frente al inicio (${formatNumber(T.ini)})`, `Planta base del periodo: <b>${formatNumber(T.prom)}</b>`]),
     kpi(TONO.verde, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
       formatNumber(T.ing), 'Ingresos', [`Promedio <b>${formatNumber(T.ing / Math.max(1, T.sel.length))}</b> por mes`]),
     kpi(TONO.rojo, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6"/>',
       formatNumber(T.ret), 'Retiros', [`Voluntarios <b>${formatNumber(nVol)}</b> · Involuntarios <b>${formatNumber(nInv)}</b>`]),
     kpi(TONO.morado, '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>',
-      rotPct(T.rot), D.meses.length > 1 ? 'Rotación mensual promedio' : 'Índice de rotación', [D.meses.length > 1 ? `Acumulada del periodo <b>${rotPct(T.rotAcum)}</b>` : 'Retiros ÷ promedio de activos', parcial ? 'Incluye el mes en curso' : '']),
+      rotPct(T.rot), D.meses.length > 1 ? 'Rotación mensual promedio' : 'Índice de rotación', [D.meses.length > 1 ? `Acumulada del periodo <b>${rotPct(T.rotAcum)}</b>` : 'Retiros ÷ planta base', parcial ? 'Incluye el mes en curso' : '']),
     kpi(TONO.rojo, '<path d="M9 18l6-6-6-6"/><path d="M3 12h12"/><path d="M21 4v16"/>',
       rotPct(T.rotVol), D.meses.length > 1 ? 'Rotación voluntaria mensual' : 'Rotación voluntaria', ['Solo renuncias y abandonos', `${rotPct(T.ret ? nVol / T.ret * 100 : null)} de los retiros`]),
     kpi(TONO.ambar, '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>',
@@ -4909,7 +4922,7 @@ function pintarRotacion(){
       <div class="rot-cab">
         <div>
           <h3 class="text-base font-bold tracking-tight font-display">Ingresos, retiros y rotación por mes</h3>
-          <p class="text-xs mt-0.5 font-medium muted">Barras: personas que entran y salen · Línea: índice de rotación del mes${ROT.meses.length ? ' · Resaltados los meses elegidos' : ''}</p>
+          <p class="text-xs mt-0.5 font-medium muted">Barras: personas que entran y salen · Línea: rotación del mes sobre la planta base: ${rotTextoBase()}${ROT.meses.length ? ' · Resaltados los meses elegidos' : ''}</p>
         </div>
         <div class="rot-leyenda">
           <span><i style="background:${ROT_COLOR.ingreso}"></i>Ingresos</span><span><i style="background:${ROT_COLOR.retiro}"></i>Retiros</span><span><i class="linea" style="background:${ROT_COLOR.rotacion}"></i>Rotación</span>
@@ -5149,7 +5162,7 @@ function graficoRotacion(serie, elegidos){
     }
     ocupado.push(caja(px, base, w));
     etiquetas.push(`<text x="${px}" y="${base}" text-anchor="middle" font-size="11" font-weight="800" fill="${ROT_COLOR.rotacion}" stroke="#fff" stroke-width="4" paint-order="stroke" opacity="${visible(p) ? 1 : 0.35}">${txt}</text>`);
-    linea.push(`<circle cx="${px}" cy="${py}" r="4.5" fill="#fff" stroke="${ROT_COLOR.rotacion}" stroke-width="2.5" opacity="${visible(p) ? 1 : 0.35}"><title>${rotMesLabel(p.k, true)} · Rotación ${txt} (${p.ret} retiros sobre ${formatNumber(p.prom)} activos promedio)</title></circle>`);
+    linea.push(`<circle cx="${px}" cy="${py}" r="4.5" fill="#fff" stroke="${ROT_COLOR.rotacion}" stroke-width="2.5" opacity="${visible(p) ? 1 : 0.35}"><title>${rotMesLabel(p.k, true)} · Rotación ${txt} (${p.ret} retiros sobre ${formatNumber(p.prom)} de planta base)</title></circle>`);
   });
 
   s += barrasG.join('');
@@ -5498,8 +5511,8 @@ function exportarRotacion(campo, valor){
   const libro = XLSX.utils.book_new();
   const hoja = (nombre, filas) => XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(filas), nombre);
   const r1 = v => v === null ? '' : Math.round(v * 10) / 10;
-  hoja('Resumen mensual', [['Mes', 'Activos al inicio', 'Ingresos', 'Retiros', 'Retiros voluntarios', 'Activos al cierre', 'Promedio de activos', 'Rotación %'],
-    ...D.serie.filter(p => D.meses.includes(p.k)).map(p => [rotMesLabel(p.k, true), p.ini, p.ing, p.ret, p.vol, p.fin, r1(p.prom), r1(p.rot)])]);
+  hoja('Resumen mensual', [['Mes', 'Activos al inicio', 'Ingresos', 'Retiros', 'Retiros voluntarios', 'Activos al cierre', 'Planta base', 'Promedio real de activos', 'Rotación %'],
+    ...D.serie.filter(p => D.meses.includes(p.k)).map(p => [rotMesLabel(p.k, true), p.ini, p.ing, p.ret, p.vol, p.fin, r1(p.prom), r1(p.promReal), r1(p.rot)])]);
   const grupo = (titulo, campo) => [[titulo, 'Activos al cierre', 'Ingresos', 'Retiros', 'Rotación mensual %', 'Rotación acumulada %', 'Rotación temprana %'],
     ...D.porGrupo(campo).map(g => [g.nombre, g.fin, g.ing, g.ret, r1(g.rot), r1(g.rotAcum), r1(g.temprana)])];
   hoja('Por regional', grupo('Regional', 'regional'));
