@@ -14,3 +14,8 @@ usuarios_dashboard.xlsx
 # Python
 __pycache__/
 *.pyc
+
+# Rotación de personal (datos de RR. HH.)
+ACTIVOS.xlsx
+RETIROS.xlsx
+rotacion_revision.xlsx
