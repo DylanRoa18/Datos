@@ -283,6 +283,21 @@ TRAMOS_SOLO_100 = [{"desde": 100, "factor": 1.0}]
 MENSAJE_PENDIENTES = ("Aún no contamos con la información de {que}: depende de Alquería o del cliente. "
                       "Pronto estará disponible.")
 
+# ============================================================
+# DISTRIBUCIÓN DE LÍDERES POR REGIONAL
+# ============================================================
+# Desde el mes indicado, el líder de cada ruta se asigna por su regional,
+# sin importar lo que diga la columna LIDER del Excel. Así cada líder ve en el
+# dashboard solo las regionales que le corresponden.
+# El nombre debe ser IGUAL al ALCANCE del usuario del líder en Supabase.
+# Si un mes no está aquí, se usa el líder que trae el Excel.
+LIDERES_POR_REGIONAL = {
+    202612: {   # Diciembre 2026
+        "ANYI MAYERLIE ORJUELA": ["BOGOTA", "ESTE", "PERIFERIA", "IBAGUE"],   # Ibagué = Periferia
+        "CESAR AUGUSTO CALDERON TAVORDA": ["COSTA PERIFERIA", "ANTIOQUIA", "ATLANTICO", "PACIFICO", "EJE"],
+    },
+}
+
 REGLAS_MES = {
     "2026-07": {
         "llaves": {"modo": "cobertura", "minimo": 70},
@@ -1031,6 +1046,66 @@ def separar_dinero(df, config):
     return publica, protegida
 
 
+def lider_por_regional(mes_orden):
+    """Distribución vigente para el mes: la del mes configurado más reciente que no sea posterior."""
+    meses = [m for m in LIDERES_POR_REGIONAL if m <= int(mes_orden)]
+    if not meses:
+        return None
+    return {normalizar(reg): lider for lider, regionales in LIDERES_POR_REGIONAL[max(meses)].items()
+            for reg in regionales}
+
+
+def asignar_lideres_por_regional(resultado, log):
+    """Pone el líder de cada ruta según LIDERES_POR_REGIONAL y quita de la
+    liquidación de líderes a quien ya no tiene regionales ese mes."""
+    rutas = resultado.get("RUTAS")
+    if rutas is None or not len(rutas) or "regional" not in rutas.columns:
+        return
+    cambios, sin_lider = 0, {}
+    for i, f in rutas.iterrows():
+        mapa = lider_por_regional(f["mes_orden"])
+        if mapa is None:
+            continue
+        nuevo = mapa.get(normalizar(f.get("regional")))
+        if nuevo is None:
+            sin_lider[(f["mes"], f.get("regional"))] = sin_lider.get((f["mes"], f.get("regional")), 0) + 1
+            continue
+        if f.get("lider") != nuevo:
+            rutas.at[i, "lider"] = nuevo
+            cambios += 1
+    if not cambios and not sin_lider:
+        return
+    lider_fila = dict(zip(rutas["fila_excel"], rutas["lider"])) if "fila_excel" in rutas.columns else {}
+    dinero = resultado.get("RUTAS_DINERO")
+    if dinero is not None and len(dinero) and "lider" in dinero.columns and lider_fila:
+        dinero["lider"] = [lider_fila.get(fe, l) for fe, l in zip(dinero["fila_excel"], dinero["lider"])]
+    if cambios:
+        log(f"\n👥 Líder asignado por regional (LIDERES_POR_REGIONAL) en {cambios} rutas")
+        for (mes, lider), n in rutas[rutas["mes_orden"].map(lambda m: lider_por_regional(m) is not None)] \
+                .groupby(["mes", "lider"]).size().items():
+            regs = sorted(rutas[(rutas["mes"] == mes) & (rutas["lider"] == lider)]["regional"].dropna().unique())
+            log(f"     {mes} · {lider}: {n} rutas ({', '.join(regs)})")
+    for (mes, reg), n in sorted(sin_lider.items(), key=lambda x: str(x[0])):
+        log(f"⚠️  {mes}: la regional {reg} ({n} rutas) no está en LIDERES_POR_REGIONAL; se deja el líder del Excel")
+
+    # Líderes que ese mes ya no tienen rutas no aparecen en la liquidación de líderes
+    lideres = resultado.get("LIDERES")
+    if lideres is None or not len(lideres):
+        return
+    con_rutas = {(m, clave_persona(l)) for m, l in zip(rutas["mes_orden"], rutas["lider"]) if isinstance(l, str)}
+    quitar = [i for i, f in lideres.iterrows()
+              if lider_por_regional(f["mes_orden"]) is not None and "LIDER" in normalizar(f.get("cargo"))
+              and (f["mes_orden"], clave_persona(f["nombre"])) not in con_rutas]
+    for i in quitar:
+        log(f"     {lideres.at[i, 'nombre']} no tiene regionales en {lideres.at[i, 'mes']}: no se carga como líder ese mes")
+    if quitar:
+        filas = set(zip(lideres.loc[quitar, "mes_orden"], lideres.loc[quitar, "fila_excel"]))
+        resultado["LIDERES"] = lideres.drop(index=quitar).reset_index(drop=True)
+        d = resultado.get("LIDERES_DINERO")
+        if d is not None and len(d):
+            resultado["LIDERES_DINERO"] = d[[(m, fe) not in filas for m, fe in zip(d["mes_orden"], d["fila_excel"])]].reset_index(drop=True)
+
+
 def cargar_preliquidacion(archivo=None, mostrar=True):
     """
     Devuelve (archivo, dict) con las claves de TABLAS:
@@ -1059,7 +1134,9 @@ def cargar_preliquidacion(archivo=None, mostrar=True):
     # Sin "Liquidacion por Rutas" -> archivo de seguimiento: todo sale de Indicadores
     if hoja_de(nombres_hojas, HOJAS["RUTAS"]) is None:
         log("ℹ️  Archivo de SEGUIMIENTO (no trae \"Liquidacion por Rutas\"): se usa la hoja Indicadores.")
-        return archivo, cargar_seguimiento(archivo, nombres_hojas, mes_respaldo, log)
+        resultado = cargar_seguimiento(archivo, nombres_hojas, mes_respaldo, log)
+        asignar_lideres_por_regional(resultado, log)
+        return archivo, resultado
 
     for clave, config in HOJAS.items():
         log("\n" + "=" * 70)
@@ -1109,6 +1186,7 @@ def cargar_preliquidacion(archivo=None, mostrar=True):
     unificar_alias(resultado, log)
     actualizar_supervisores(resultado, log)
     agregar_rutas_nuevas(resultado, archivo, nombres_hojas, mes_respaldo, log)
+    asignar_lideres_por_regional(resultado, log)
     return archivo, resultado
 
 
@@ -1370,3 +1448,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    

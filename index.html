@@ -153,6 +153,10 @@ select:focus,button:focus-visible,input:focus{outline:2px solid var(--eficacia-b
 .rz-kpis.rot-pend-kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-top:0}
 @media (max-width:1100px){.rot-ant-grid{grid-template-columns:1fr}.rot-ant-lista .table-scroll{flex:none;max-height:340px}}
 @media (max-width:640px){.rz-kpis.rot-pend-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.rot-pocos{opacity:.75}
+.rz-rutas{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.rz-rutas small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:900px){.rz-rutas{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .rot-cargos{columns:2;column-gap:36px}
 .rot-cargo-fila{padding:7px 0 9px;border-bottom:1px solid #F1F5F9;break-inside:avoid}
 .rot-cargo-fila .rot-barra-top{align-items:flex-end}
@@ -1271,6 +1275,9 @@ body.nav-mini .sidebar-marca .brand-logo:first-child{width:100%;max-height:30px}
         <label class="filter"><span>Mes</span><div id="rot-f-mes" class="multi"></div></label>
         <label class="filter" style="max-width:300px"><span>Cargo cliente</span><div id="rot-f-cargo" class="multi"></div></label>
         <label class="filter"><span>Regional</span><div id="rot-f-regional" class="multi"></div></label>
+        <label class="filter rot-f-rutero hidden"><span>Líder</span><div id="rot-f-lider" class="multi"></div></label>
+        <label class="filter rot-f-rutero hidden"><span>Supervisor</span><div id="rot-f-supervisor" class="multi"></div></label>
+        <label class="filter rot-f-rutero hidden"><span>Ruta</span><div id="rot-f-ruta" class="multi"></div></label>
         <span id="rot-corte" class="rot-corte"></span>
         <button type="button" class="btn-export" style="align-self:flex-end" onclick="exportarRotacion()">
           Exportar
@@ -4679,7 +4686,7 @@ function exportarPersonas(){
    y reconstruye mes a mes los activos, ingresos y retiros.
    Rotación del mes = retiros ÷ promedio de activos (inicio y cierre) × 100
    ============================================================ */
-const ROT = { filas: [], cargado: false, cargando: false, error: '', meses: [], cargos: [], regionales: [], texto: '', tramosAnt: [], regionalAnt: '', estadoDetalle: '' };
+const ROT = { filas: [], cargado: false, cargando: false, error: '', meses: [], cargos: [], regionales: [], lideres: [], supervisores: [], rutas: [], asig: new Map(), mesesRutero: [], regResaltada: '', texto: '', tramosAnt: [], regionalAnt: '', estadoDetalle: '' };
 const ROT_MES = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const ROT_COLOR = { ingreso: '#0052CC', retiro: '#DA291C', rotacion: '#6366F1', Voluntario: '#DA291C', Involuntario: '#0052CC', Otro: '#94A3B8',
   Masculino: '#0052CC', Femenino: '#E0457B' };
@@ -4701,6 +4708,14 @@ async function cargarRotacion(){
   pintarRotacion();
   try{
     ROT.filas = await leerTablaCompleta('rotacion_personal');
+    // Ruta, supervisor y líder por persona y mes (sale de los ruteros); si la tabla no existe, sigue sin esos filtros
+    let asig = [];
+    try{ asig = await leerTablaCompleta('rotacion_asignacion'); }catch(e){ asig = []; }
+    ROT.asig = new Map(asig.map(a => [`${a.cedula}|${a.mes}`, a]));
+    ROT.asigLista = asig;
+    ROT.mesesRutero = [...new Set(asig.map(a => a.mes))].sort();
+    const valores = campo => [...new Set(asig.map(a => a[campo]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    ROT.lideresTodos = valores('lider'); ROT.supervisoresTodos = valores('supervisor'); ROT.rutasTodas = valores('ruta');
     ROT.error = '';
     ROT.cargado = true;
     prepararRotacion();
@@ -4726,8 +4741,6 @@ function prepararRotacion(){
   if(inicio) for(let k = inicio.slice(0, 7); k <= ROT.corte.slice(0, 7); k = rotSiguiente(k)) ROT.mesesTodos.push(k);
   const [a, m, d] = ROT.corte.split('-').map(Number);
   ROT.mesParcial = ROT.corte && d < new Date(a, m, 0).getDate() ? ROT.corte.slice(0, 7) : '';
-  ROT.promTotal = null;
-  ROT.promTotal = Object.fromEntries(serieRotacion(f).map(p => [p.k, p.promReal]));
   ROT.cargosTodos = [...new Set(f.map(x => x.cargo_cliente).filter(Boolean))].sort();
   ROT.regionalesTodas = [...new Set(f.map(x => x.regional).filter(Boolean))].sort();
 }
@@ -4739,55 +4752,89 @@ const ROT_BASE = [
   { desde: '2026-02', hasta: '2026-09', activos: 203 },
   { desde: '2026-10', hasta: '2026-12', activos: 214 }
 ];
+const ROT_MIN_GRUPO = 5;   // con menos personas en promedio, el % de un grupo se marca como poco confiable
+// Ordena por rotación y deja al final los grupos con muy pocas personas
+const rotOrdenar = grupos => [...grupos.filter(g => !g.pocos).sort((a, b) => (b.rot || 0) - (a.rot || 0)), ...grupos.filter(g => g.pocos).sort((a, b) => b.ret - a.ret)];
+const rotMaxValido = grupos => Math.max(1, ...grupos.filter(g => !g.pocos).map(g => g.rot || 0));
+// Filas de barras por rotación propia de cada grupo
+function barrasRotGrupo(grupos, T, color, opts = {}){
+  if(!grupos.length) return emptyMsg('Sin datos.');
+  const lista = opts.ordenNatural ? grupos : rotOrdenar(grupos), max = rotMaxValido(grupos);
+  return lista.slice(0, opts.max || 99).map(g => `
+    <div class="rot-barra-fila ${g.pocos ? 'rot-pocos' : ''}">
+      <div class="rot-barra-top"><span class="truncate" title="${esc(rotCapital(g.nombre))}">${esc(opts.etiqueta ? opts.etiqueta(g.nombre) : rotCapital(g.nombre))}<small>${formatNumber(g.ret)} de ${formatNumber(g.prom)} en promedio${g.pocos ? ' · pocas personas' : ''}</small></span>
+        <span class="rot-pill" style="${g.pocos ? '' : rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span></div>
+      <span class="rot-barra"><span style="width:${Math.min(100, (g.rot || 0) / max * 100).toFixed(1)}%;background:${g.pocos ? '#CBD5E1' : color}"></span></span>
+    </div>`).join('');
+}
 const rotBaseMes = k => (ROT_BASE.find(b => k >= b.desde && k <= b.hasta) || {}).activos || null;
 const rotTextoBase = () => ROT_BASE.map(b => `${formatNumber(b.activos)} en ${ROT_MES[b.desde.slice(5) - 1]}–${rotMesLabel(b.hasta)}`).join(' · ');
 
-// Con filtros (regional, cargo…), la planta base se reparte según el peso real del grupo ese mes
-function serieRotacion(lista){
+// La planta base (203 / 214) solo aplica a la cuenta completa. Cada grupo (regional, ciudad,
+// cargo, género…) se mide de forma independiente: sus retiros ÷ su propio promedio real de activos.
+// enMes(f, k): si se filtra por ruta, supervisor o líder, la persona solo cuenta en los meses en que estuvo en ese equipo
+function serieRotacion(lista, usarBase = false, enMes = null){
   return ROT.mesesTodos.map(k => {
     const fin = `${k}-31`, finPrevio = `${rotAnterior(k)}-31`;
     let ini = 0, cierre = 0, ing = 0, ret = 0, vol = 0;
-    lista.forEach(f => {
+    (enMes ? lista.filter(f => enMes(f, k)) : lista).forEach(f => {
       if(rotActivo(f, finPrevio)) ini++;
       if(rotActivo(f, fin)) cierre++;
       if(f.fecha_ingreso && f.fecha_ingreso.slice(0, 7) === k) ing++;
       if(f.fecha_retiro && f.fecha_retiro.slice(0, 7) === k){ ret++; if(f.tipo_retiro === 'Voluntario') vol++; }
     });
-    const promReal = (ini + cierre) / 2, base = rotBaseMes(k), total = ROT.promTotal && ROT.promTotal[k];
-    const prom = base && total ? promReal * base / total : promReal;
+    const promReal = (ini + cierre) / 2, base = usarBase ? rotBaseMes(k) : null;
+    const prom = base || promReal;
     return { k, ini, fin: cierre, ing, ret, vol, prom, promReal, rot: prom ? ret / prom * 100 : null };
   });
 }
 // Indicadores de un grupo en los meses elegidos
-function resumenRotacion(lista, meses){
-  const sel = serieRotacion(lista).filter(p => meses.includes(p.k));
-  const ret = sel.reduce((s, p) => s + p.ret, 0), vol = sel.reduce((s, p) => s + p.vol, 0);
-  const prom = sel.length ? sel.reduce((s, p) => s + p.prom, 0) / sel.length : 0;
+function resumenRotacion(lista, meses, usarBase = false, enMes = null){
+  const sel = serieRotacion(lista, usarBase, enMes).filter(p => meses.includes(p.k));
+  // Con planta base, los meses sin base definida (enero, arranque de la cuenta) no entran al índice
+  const conBase = usarBase ? sel.filter(p => rotBaseMes(p.k)) : sel, m = conBase.length ? conBase : sel;
+  const ret = m.reduce((s, p) => s + p.ret, 0), vol = m.reduce((s, p) => s + p.vol, 0);
+  const prom = m.length ? m.reduce((s, p) => s + p.prom, 0) / m.length : 0;
   return { sel, ret, vol, ing: sel.reduce((s, p) => s + p.ing, 0), prom,
     // Índice mensual: retiros del periodo ÷ planta base ÷ número de meses (comparable entre periodos)
-    rot: prom ? ret / prom / sel.length * 100 : null, rotVol: prom ? vol / prom / sel.length * 100 : null,
+    rot: prom ? ret / prom / m.length * 100 : null, rotVol: prom ? vol / prom / m.length * 100 : null,
     rotAcum: prom ? ret / prom * 100 : null,
-    ini: sel.length ? sel[0].ini : 0, fin: sel.length ? sel[sel.length - 1].fin : 0 };
+    ini: sel.length ? sel[0].ini : 0, fin: sel.length ? sel[sel.length - 1].fin : 0,
+    pocos: sel.length ? sel.reduce((s, p) => s + p.promReal, 0) / sel.length < ROT_MIN_GRUPO : true };
 }
 
 // grupo = { campo, valor } para ver solo una regional (ventana de detalle)
+function rutaActiva(){ return !!(ROT.lideres.length || ROT.supervisores.length || ROT.rutas.length); }
+function enEquipoRot(f, k){
+  const a = f.cedula && ROT.asig.get(`${f.cedula}|${k}`);
+  return !!a && coincide(ROT.lideres, a.lider) && coincide(ROT.supervisores, a.supervisor) && coincide(ROT.rutas, a.ruta);
+}
+function mesesRot(){
+  let meses = (ROT.meses.length ? ROT.meses : ROT.mesesTodos).slice().sort();
+  if(rutaActiva()) meses = meses.filter(k => ROT.mesesRutero.includes(k));   // solo meses con rutero
+  return meses;
+}
 function datosRotacion(grupo){
-  const meses = (ROT.meses.length ? ROT.meses : ROT.mesesTodos).slice().sort();
+  const meses = mesesRot();
+  const enMes = rutaActiva() ? enEquipoRot : null;
   const base = ROT.filas.filter(f => coincide(ROT.cargos, f.cargo_cliente)
-    && (grupo ? f[grupo.campo] === grupo.valor : coincide(ROT.regionales, f.regional)));
-  const enMeses = d => d && meses.includes(d.slice(0, 7));
-  const retiros = base.filter(f => enMeses(f.fecha_retiro));
-  const ingresos = base.filter(f => enMeses(f.fecha_ingreso));
-  const total = resumenRotacion(base, meses);
+    && (grupo ? f[grupo.campo] === grupo.valor : coincide(ROT.regionales, f.regional))
+    && (!enMes || meses.some(k => enMes(f, k))));
+  const enMeses = (d, f) => d && meses.includes(d.slice(0, 7)) && (!enMes || enMes(f, d.slice(0, 7)));
+  const retiros = base.filter(f => enMeses(f.fecha_retiro, f));
+  const ingresos = base.filter(f => enMeses(f.fecha_ingreso, f));
+  const cuenta = !grupo && !ROT.cargos.length && !ROT.regionales.length && !enMes;   // sin filtros: planta base
+  const total = resumenRotacion(base, meses, cuenta, enMes);
   const porGrupo = (campo, valores) => (valores || [...new Set(base.map(f => f[campo]).filter(Boolean))]).map(v => {
-    const sub = base.filter(f => f[campo] === v), r = resumenRotacion(sub, meses);
+    const sub = base.filter(f => f[campo] === v), r = resumenRotacion(sub, meses, false, enMes);
     const rs = retiros.filter(f => f[campo] === v);
     return { nombre: v, ...r, temprana: rs.length ? rs.filter(f => f.dias_vinculo < 90).length / rs.length * 100 : null,
       voluntaria: rs.length ? rs.filter(f => f.tipo_retiro === 'Voluntario').length / rs.length * 100 : null,
       motivo: (Object.entries(rs.filter(f => f.motivo_retiro).reduce((o, f) => { o[f.motivo_retiro] = (o[f.motivo_retiro] || 0) + 1; return o; }, {})).sort((a, b) => b[1] - a[1])[0] || [''])[0] };
   }).filter(g => g.ret || g.fin).sort((a, b) => b.ret - a.ret || b.fin - a.fin);
   const dias = retiros.map(f => Number(f.dias_vinculo)).filter(n => isFinite(n)).sort((a, b) => a - b);
-  return { meses, base, retiros, ingresos, total, serie: serieRotacion(base), porGrupo, dias };
+  const serie = serieRotacion(base, cuenta, enMes).filter(p => !enMes || ROT.mesesRutero.includes(p.k));
+  return { meses, base, retiros, ingresos, total, serie, porGrupo, dias, cuenta, enMes };
 }
 
 function pintarRotacion(){
@@ -4802,13 +4849,27 @@ function pintarRotacion(){
   // Filtros (varios a la vez)
   ROT.meses = renderMulti('rot-f-mes', ROT.mesesTodos.map(k => ({ value: k, label: rotMesLabel(k, true) + (k === ROT.mesParcial ? ' · en curso' : '') })).reverse(),
     ROT.meses, 'Todos los meses', sel => { ROT.meses = sel; pintarRotacion(); });
+  const nombreP = v => v.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+  document.querySelectorAll('.rot-f-rutero').forEach(el => el.classList.toggle('hidden', !ROT.mesesRutero.length));
+  if(ROT.mesesRutero.length){
+    // Cada lista muestra solo lo compatible con los otros dos filtros (como en Material POP)
+    const compatibles = (campo, otros) => [...new Set(ROT.asigLista.filter(a => otros.every(([c, sel]) => coincide(sel, a[c]))).map(a => a[campo]).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    ROT.lideresTodos = compatibles('lider', [['supervisor', ROT.supervisores], ['ruta', ROT.rutas]]);
+    ROT.supervisoresTodos = compatibles('supervisor', [['lider', ROT.lideres], ['ruta', ROT.rutas]]);
+    ROT.rutasTodas = compatibles('ruta', [['lider', ROT.lideres], ['supervisor', ROT.supervisores]]);
+    ROT.lideres = renderMulti('rot-f-lider', ROT.lideresTodos.map(v => ({ value: v, label: nombreP(v) })), ROT.lideres, 'Todos los líderes', sel => cambioFiltroRot('lideres', sel));
+    ROT.supervisores = renderMulti('rot-f-supervisor', ROT.supervisoresTodos.map(v => ({ value: v, label: nombreP(v) })), ROT.supervisores, 'Todos los supervisores', sel => cambioFiltroRot('supervisores', sel));
+    ROT.rutas = renderMulti('rot-f-ruta', ROT.rutasTodas.map(v => ({ value: v, label: v })), ROT.rutas, 'Todas las rutas', sel => cambioFiltroRot('rutas', sel));
+  }
   ROT.cargos = renderMulti('rot-f-cargo', ROT.cargosTodos.map(c => ({ value: c, label: c })), ROT.cargos, 'Todos los cargos', sel => { ROT.cargos = sel; pintarRotacion(); });
-  ROT.regionales = renderMulti('rot-f-regional', ROT.regionalesTodas.map(c => ({ value: c, label: c })), ROT.regionales, 'Todas las regionales', sel => cambioRegionalRot(sel));
+  ROT.regionales = renderMulti('rot-f-regional', ROT.regionalesTodas.map(c => ({ value: c, label: c })), ROT.regionales, 'Todas las regionales', sel => cambioFiltroRot('regionales', sel));
   document.getElementById('rot-corte').textContent = ROT.corte ? `Datos al ${ROT.corte.split('-').reverse().join('/')}` : '';
 
   aplicarColorVista('vista-rotacion', focoRot());
   const D = datosRotacion(), T = D.total;
-  if(!D.base.length){ box.innerHTML = `<div class="card p-6">${emptyMsg('No hay personal con estos filtros.')}</div>`; return; }
+  if(rutaActiva() && !D.meses.length){ box.innerHTML = `<div class="card p-6">${emptyMsg(`Los filtros de líder, supervisor y ruta solo funcionan en los meses con rutero (${ROT.mesesRutero.map(k => rotMesLabel(k)).join(', ')}). Elige alguno de esos meses.`)}</div>`; return; }
+  if(!D.base.length){ box.innerHTML = `${heroRegionalRot(D, '', null)}<div class="card p-6">${emptyMsg('No hay personal con estos filtros.')}</div>`; return; }
   const periodo = D.meses.length === 1 ? rotMesLabel(D.meses[0], true)
     : `${rotMesLabel(D.meses[0], true)} – ${rotMesLabel(D.meses[D.meses.length - 1], true)}${ROT.meses.length && D.meses.length > 1 ? ` (${D.meses.length} meses)` : ''}`;
   const temprana = D.retiros.length ? D.retiros.filter(f => f.dias_vinculo < 90).length / D.retiros.length * 100 : null;
@@ -4836,13 +4897,13 @@ function pintarRotacion(){
   const signo = n => n > 0 ? `<b class="acc-sube">+${formatNumber(n)}</b>` : n < 0 ? `<b class="acc-baja">−${formatNumber(-n)}</b>` : '<b>sin cambio</b>';
   const kpis = [
     kpi(TONO.azul, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
-      formatNumber(T.fin), 'Activos al cierre', [`${signo(variacion)} frente al inicio (${formatNumber(T.ini)})`, `Planta base del periodo: <b>${formatNumber(T.prom)}</b>`]),
+      formatNumber(T.fin), 'Activos al cierre', [`${signo(variacion)} frente al inicio (${formatNumber(T.ini)})`, `${D.cuenta ? 'Planta base' : 'Promedio de activos'} del periodo: <b>${formatNumber(T.prom)}</b>`]),
     kpi(TONO.verde, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/>',
       formatNumber(T.ing), 'Ingresos', [`Promedio <b>${formatNumber(T.ing / Math.max(1, T.sel.length))}</b> por mes`]),
     kpi(TONO.rojo, '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 11h-6"/>',
       formatNumber(T.ret), 'Retiros', [`Voluntarios <b>${formatNumber(nVol)}</b> · Involuntarios <b>${formatNumber(nInv)}</b>`]),
     kpi(TONO.morado, '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/>',
-      rotPct(T.rot), D.meses.length > 1 ? 'Rotación mensual promedio' : 'Índice de rotación', [D.meses.length > 1 ? `Acumulada del periodo <b>${rotPct(T.rotAcum)}</b>` : 'Retiros ÷ planta base', parcial ? 'Incluye el mes en curso' : '']),
+      rotPct(T.rot), D.meses.length > 1 ? 'Rotación mensual promedio' : 'Índice de rotación', [D.meses.length > 1 ? `Acumulada del periodo <b>${rotPct(T.rotAcum)}</b>` : (D.cuenta ? 'Retiros ÷ planta base' : 'Retiros ÷ promedio de activos'), parcial ? 'Incluye el mes en curso' : '']),
     kpi(TONO.rojo, '<path d="M9 18l6-6-6-6"/><path d="M3 12h12"/><path d="M21 4v16"/>',
       rotPct(T.rotVol), D.meses.length > 1 ? 'Rotación voluntaria mensual' : 'Rotación voluntaria', ['Solo renuncias y abandonos', `${rotPct(T.ret ? nVol / T.ret * 100 : null)} de los retiros`]),
     kpi(TONO.ambar, '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/>',
@@ -4854,25 +4915,25 @@ function pintarRotacion(){
   ].join('');
 
   // Regional (clic = filtrar)
-  const regionales = D.porGrupo('regional');
-  const maxReg = Math.max(1, ...regionales.map(g => g.ret));
+  const regionales = rotOrdenar(D.porGrupo('regional'));
+  const maxReg = rotMaxValido(regionales);
   const filaRegional = g => `
     <button type="button" class="rot-fila ${ROT.regionales.includes(g.nombre) ? 'is-activa' : ''}" onclick="abrirGrupoRot('regional', '${esc(g.nombre)}', this)" title="Ver detalle de ${esc(g.nombre)}">
       <span class="rot-fila-nombre">${esc(g.nombre)}<small>${formatNumber(g.fin)} activos</small></span>
-      <span class="rot-barra"><span style="width:${(g.ret / maxReg * 100).toFixed(1)}%;background:${ROT_COLOR.retiro}"></span></span>
+      <span class="rot-barra"><span style="width:${Math.min(100, (g.rot || 0) / maxReg * 100).toFixed(1)}%;background:${g.pocos ? '#CBD5E1' : ROT_COLOR.retiro}"></span></span>
       <span class="rot-fila-valor">${formatNumber(g.ret)}<small>retiros</small></span>
-      <span class="rot-pill" style="${rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span>
+      <span class="rot-pill" style="${g.pocos ? '' : rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span>
     </button>`;
 
   // Con una sola regional: sus ciudades en lugar de las regionales
-  const ciudadesG = ROT.regionales.length === 1 ? D.porGrupo('ciudad') : [];
-  const maxCiu = Math.max(1, ...ciudadesG.map(g => g.ret));
-  const ciudadesFoco = ciudadesG.slice(0, 8).map(g => `
+  const ciudadesG = ROT.regionales.length === 1 ? rotOrdenar(D.porGrupo('ciudad')) : [];
+  const maxCiu = rotMaxValido(ciudadesG);
+  const ciudadesFoco = ciudadesG.slice(0, 10).map(g => `
     <div class="rot-fila" style="cursor:default">
       <span class="rot-fila-nombre">${esc(rotCapital(g.nombre))}<small>${formatNumber(g.fin)} activos</small></span>
-      <span class="rot-barra"><span style="width:${(g.ret / maxCiu * 100).toFixed(1)}%;background:var(--foco,${ROT_COLOR.retiro})"></span></span>
+      <span class="rot-barra"><span style="width:${Math.min(100, (g.rot || 0) / maxCiu * 100).toFixed(1)}%;background:${g.pocos ? '#CBD5E1' : 'var(--foco,' + ROT_COLOR.retiro + ')'}"></span></span>
       <span class="rot-fila-valor">${formatNumber(g.ret)}<small>retiros</small></span>
-      <span class="rot-pill" style="${rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span>
+      <span class="rot-pill" style="${g.pocos ? '' : rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span>
     </div>`).join('');
 
   // Causas y motivos
@@ -4894,21 +4955,17 @@ function pintarRotacion(){
 
   // Antigüedad, edad y ciudad
   const antig = ROT_ANTIG.map(([d, h, n]) => [n, D.retiros.filter(f => f.dias_vinculo >= d && f.dias_vinculo < h).length, d < 90 ? ROT_COLOR.Voluntario : ROT_COLOR.rotacion]);
-  const edades = Object.entries(D.retiros.reduce((o, f) => { const e = f.rango_edad || 'Sin dato'; o[e] = (o[e] || 0) + 1; return o; }, {}))
-    .sort((a, b) => a[0].localeCompare(b[0], 'es', { numeric: true }));
-  const ciudades = Object.entries(D.retiros.reduce((o, f) => { const c = f.ciudad || 'Sin ciudad'; o[c] = (o[c] || 0) + 1; return o; }, {}))
-    .sort((a, b) => b[1] - a[1]).slice(0, 8);
 
   // Por cargo
-  const cargos = D.porGrupo('cargo_cliente');
-  const maxCargo = Math.max(1, ...cargos.map(g => g.ret));
+  const cargos = rotOrdenar(D.porGrupo('cargo_cliente'));
+  const maxCargo = rotMaxValido(cargos);
   const filasCargo = cargos.map(g => `
     <div class="rot-cargo-fila">
       <div class="rot-barra-top">
-        <span class="truncate" title="${esc(g.nombre)}">${esc(rotCapital(g.nombre))}<small>${formatNumber(g.fin)} activos · ${formatNumber(g.ing)} ingresos · temprana ${rotPct(g.temprana)}${g.fin + g.ret < 5 ? ' · <i>muy pocas personas</i>' : ''}</small></span>
-        <span class="rot-cargo-val"><b>${formatNumber(g.ret)}</b><small>retiros</small><span class="rot-pill" style="${rotTonoPill(g.rot, T.rot)}" title="Rotación mensual">${rotPct(g.rot)}</span></span>
+        <span class="truncate" title="${esc(g.nombre)}">${esc(rotCapital(g.nombre))}<small>${formatNumber(g.fin)} activos · ${formatNumber(g.ing)} ingresos · temprana ${rotPct(g.temprana)}${g.pocos ? ' · <i>pocas personas</i>' : ''}</small></span>
+        <span class="rot-cargo-val"><b>${formatNumber(g.ret)}</b><small>retiros</small><span class="rot-pill" style="${g.pocos ? '' : rotTonoPill(g.rot, T.rot)}" title="Rotación mensual">${rotPct(g.rot)}</span></span>
       </div>
-      <span class="rot-barra"><span style="width:${(g.ret / maxCargo * 100).toFixed(1)}%;background:${ROT_COLOR.retiro}"></span></span>
+      <span class="rot-barra"><span style="width:${Math.min(100, (g.rot || 0) / maxCargo * 100).toFixed(1)}%;background:${g.pocos ? '#CBD5E1' : ROT_COLOR.retiro}"></span></span>
     </div>`).join('');
 
   const filtrosTxt = [ROT.cargos.length ? `${ROT.cargos.length === 1 ? ROT.cargos[0] : ROT.cargos.length + ' cargos'}` : '', ROT.regionales.length ? ROT.regionales.join(', ') : ''].filter(Boolean).join(' · ');
@@ -4922,7 +4979,7 @@ function pintarRotacion(){
       <div class="rot-cab">
         <div>
           <h3 class="text-base font-bold tracking-tight font-display">Ingresos, retiros y rotación por mes</h3>
-          <p class="text-xs mt-0.5 font-medium muted">Barras: personas que entran y salen · Línea: rotación del mes sobre la planta base: ${rotTextoBase()}${ROT.meses.length ? ' · Resaltados los meses elegidos' : ''}</p>
+          <p class="text-xs mt-0.5 font-medium muted">Barras: personas que entran y salen · Línea: ${D.cuenta ? `rotación del mes sobre la planta base: ${rotTextoBase()}` : 'rotación del mes sobre el personal de esta selección'}${ROT.meses.length ? ' · Resaltados los meses elegidos' : ''}</p>
         </div>
         <div class="rot-leyenda">
           <span><i style="background:${ROT_COLOR.ingreso}"></i>Ingresos</span><span><i style="background:${ROT_COLOR.retiro}"></i>Retiros</span><span><i class="linea" style="background:${ROT_COLOR.rotacion}"></i>Rotación</span>
@@ -4933,24 +4990,25 @@ function pintarRotacion(){
 
     <section>
       <h3 class="section-title">${ROT.regionales.length === 1 ? 'Retiros por ciudad y género' : 'Retiros por regional y género'}</h3>
+      ${ROT.regionales.length === 1 ? '' : tarjetaRegionalesMesRot(D)}
       <div class="auto-grid">
         ${ROT.regionales.length === 1 ? `<div class="card p-5 sm:p-6">
           <div class="rot-cab"><div>
             <h3 class="text-base font-bold tracking-tight font-display">Retiros por ciudad</h3>
-            <p class="text-xs mt-0.5 font-medium muted">Ciudades de ${esc(ROT.regionales[0])} · retiros y rotación mensual</p>
+            <p class="text-xs mt-0.5 font-medium muted">Ciudades de ${esc(ROT.regionales[0])} · rotación sobre el personal de cada ciudad</p>
           </div></div>
           <div class="rot-filas">${ciudadesFoco || emptyMsg('Sin datos.')}</div>
         </div>` : `<div class="card p-5 sm:p-6">
           <div class="rot-cab"><div>
             <h3 class="text-base font-bold tracking-tight font-display">Retiros por regional</h3>
-            <p class="text-xs mt-0.5 font-medium muted">Cantidad de retiros y rotación mensual de cada regional · Toca una para ver su detalle</p>
+            <p class="text-xs mt-0.5 font-medium muted">Rotación de cada regional sobre su propio personal · Toca una para ver su detalle</p>
           </div><button type="button" onclick="exportarRegionalesRot()" class="btn-export">Exportar</button></div>
           <div class="rot-filas">${regionales.length ? regionales.map(filaRegional).join('') : emptyMsg('Sin datos.')}</div>
         </div>`}
         <div class="card p-5 sm:p-6">
           <div class="rot-cab"><div>
             <h3 class="text-base font-bold tracking-tight font-display">Retiros por género</h3>
-            <p class="text-xs mt-0.5 font-medium muted">Participación en los retiros y rotación mensual de cada género</p>
+            <p class="text-xs mt-0.5 font-medium muted">Rotación de cada género sobre su propio personal · Abajo, su participación en los retiros</p>
           </div></div>
           ${generoRotacion(D)}
         </div>
@@ -4994,14 +5052,14 @@ function pintarRotacion(){
           ${barras(antig, D.retiros.length)}
         </div>
         <div class="card p-5">
-          <h3 class="text-sm font-bold tracking-tight font-display">Rango de edad</h3>
-          <p class="text-xs mt-0.5 mb-3 font-medium muted">Edad al momento del retiro</p>
-          ${barras(edades.map(([e, n]) => [e === 'Sin dato' ? e : `${e} años`, n]), D.retiros.length, ROT_COLOR.rotacion)}
+          <h3 class="text-sm font-bold tracking-tight font-display">Rotación por rango de edad</h3>
+          <p class="text-xs mt-0.5 mb-3 font-medium muted">Retiros de cada rango sobre su propio personal</p>
+          ${barrasRotGrupo(D.porGrupo('rango_edad').sort((a, b) => a.nombre.localeCompare(b.nombre, 'es', { numeric: true })), T, ROT_COLOR.rotacion, { ordenNatural: true, etiqueta: e => `${e} años` })}
         </div>
         <div class="card p-5">
-          <h3 class="text-sm font-bold tracking-tight font-display">Ciudades con más retiros</h3>
-          <p class="text-xs mt-0.5 mb-3 font-medium muted">Las 8 primeras</p>
-          ${barras(ciudades, D.retiros.length, ROT_COLOR.ingreso)}
+          <h3 class="text-sm font-bold tracking-tight font-display">Rotación por ciudad</h3>
+          <p class="text-xs mt-0.5 mb-3 font-medium muted">Retiros de cada ciudad sobre su propio personal · Las 8 más altas</p>
+          ${barrasRotGrupo(D.porGrupo('ciudad'), T, ROT_COLOR.ingreso, { max: 8 })}
         </div>
       </div>
     </section>
@@ -5019,7 +5077,7 @@ function pintarRotacion(){
     <section class="card p-5 sm:p-6">
       <div class="rot-cab"><div>
         <h3 class="text-base font-bold tracking-tight font-display">Rotación por cargo</h3>
-        <p class="text-xs mt-0.5 font-medium muted">Barra: retiros del periodo · Etiqueta: rotación mensual (rojo más alta, verde más baja que el total de ${rotPct(T.rot)})</p>
+        <p class="text-xs mt-0.5 font-medium muted">Barra y etiqueta: rotación de cada cargo sobre su propio personal (rojo más alta, verde más baja que el total de ${rotPct(T.rot)}) · En gris, cargos con muy pocas personas</p>
       </div><button type="button" onclick="exportarCargosRot()" class="btn-export">Exportar</button></div>
       <div class="rot-cargos">${filasCargo || emptyMsg('Sin datos.')}</div>
     </section>
@@ -5059,19 +5117,28 @@ function rotTonoPill(v, total){
 }
 function rotCapital(s){ s = String(s || ''); return s === s.toUpperCase() ? s.charAt(0) + s.slice(1).toLowerCase() : s; }
 // ---------- Vista propia de la regional (como en Seguimiento y Material POP) ----------
-function focoRot(){
-  const r = ROT.regionales;
-  return !r.length ? '' : r.length <= 3 ? r.join(', ') : `${r.length} regionales`;
+const ROT_FOCO = [['regionales', 'Regional', 'Regionales', 'regionales'], ['lideres', 'Líder', 'Líderes', 'líderes'],
+  ['supervisores', 'Supervisor', 'Supervisores', 'supervisores'], ['rutas', 'Ruta', 'Rutas', 'rutas']];
+const rotNombre = v => /_\d+$/.test(v) ? v : v.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+function focoPartesRot(){
+  return ROT_FOCO.filter(([k]) => ROT[k].length).map(([k, uno, varios, plural]) => ({
+    tipo: ROT[k].length === 1 ? uno : varios,
+    valor: ROT[k].length <= 3 ? ROT[k].map(rotNombre).join(', ') : `${ROT[k].length} ${plural}` }));
 }
-function cambioRegionalRot(sel){
-  ROT.regionales = sel;
+function focoRot(){ return focoPartesRot().map(p => p.valor).join(' · '); }
+function cambioFiltroRot(clave, sel){
+  ROT[clave] = sel;
   ROT.regionalAnt = '';
   aplicarColorVista('vista-rotacion', focoRot());
   recargarConAnimacion({ contenido: 'rot-contenido', carga: 'rot-cargando', texto: 'rot-cargando-texto', vista: 'vista-rotacion', nombre: focoRot(), render: pintarRotacion });
 }
+function salirFocoRot(){
+  ROT_FOCO.forEach(([k]) => ROT[k] = []);
+  cambioFiltroRot('regionales', []);
+}
 function heroRegionalRot(D, periodo, temprana){
-  if(!ROT.regionales.length) return '';
-  const T = D.total, G = resumenRotacion(ROT.filas.filter(f => coincide(ROT.cargos, f.cargo_cliente)), D.meses);
+  if(!focoRot()) return '';
+  const T = D.total, G = resumenRotacion(ROT.filas.filter(f => coincide(ROT.cargos, f.cargo_cliente)), D.meses, !ROT.cargos.length);
   const activos = D.base.filter(f => f.estado === 'Activo');
   const nueva = activos.length ? activos.filter(f => f.dias_vinculo < 90).length / activos.length * 100 : null;
   const pend = D.base.filter(f => f.estado === 'Retirado' && (f.paz_y_salvo === 'No' || f.liquidacion === 'Pendiente')).length;
@@ -5081,11 +5148,12 @@ function heroRegionalRot(D, periodo, temprana){
   return `<section class="foco-hero">
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0">
-        <p class="foco-tipo">${ROT.regionales.length === 1 ? 'Regional' : 'Regionales'}</p>
+        <p class="foco-tipo">${focoPartesRot().map(p => p.tipo).join(' · ')}</p>
         <h2 class="text-xl sm:text-2xl font-extrabold tracking-tight font-display mt-1">${esc(focoRot())}</h2>
         <p class="text-xs font-medium muted mt-0.5">${esc(periodo)} · ${n('ciudad')} ciudades · ${n('cargo_cliente')} cargos con personal activo${pend ? ` · ${pend} retiros con trámites pendientes` : ''}</p>
+        ${D.enMes ? `<p class="text-[11px] font-semibold mt-1" style="color:var(--foco)">Ruta, supervisor y líder salen del rutero de cada mes (${rotMesLabel(ROT.mesesRutero[0], true)} a ${rotMesLabel(ROT.mesesRutero[ROT.mesesRutero.length - 1], true)}): una persona cuenta en el equipo solo los meses en que estuvo en él</p>` : ''}
       </div>
-      <button class="foco-salir" onclick="cambioRegionalRot([])">Ver todas ✕</button>
+      <button class="foco-salir" onclick="salirFocoRot()">Ver todas ✕</button>
     </div>
     <div class="foco-stats">
       ${stat('Activos al cierre', formatNumber(T.fin), 'personas')}
@@ -5099,7 +5167,7 @@ function heroRegionalRot(D, periodo, temprana){
   </section>`;
 }
 function limpiarFiltrosRotacion(){
-  ROT.meses = []; ROT.cargos = []; ROT.regionales = []; ROT.texto = ''; ROT.tramosAnt = []; ROT.regionalAnt = '';
+  ROT.meses = []; ROT.cargos = []; ROT.regionales = []; ROT.lideres = []; ROT.supervisores = []; ROT.rutas = []; ROT.texto = ''; ROT.tramosAnt = []; ROT.regionalAnt = '';
   const input = document.querySelector('#rot-buscar input');
   if(input) input.value = '';
   pintarRotacion();
@@ -5186,7 +5254,7 @@ function contenidoGrupoRot(campo, valor){
   const periodo = D.meses.length === 1 ? rotMesLabel(D.meses[0], true) : `${rotMesLabel(D.meses[0], true)} – ${rotMesLabel(D.meses[D.meses.length - 1], true)}`;
   const titulo = 'Regional', filtroActual = ROT.regionales;
   const activo = filtroActual.length === 1 && filtroActual[0] === valor;
-  const accion = `cerrarDetalleLb(); cambioRegionalRot(${activo ? '[]' : `['${esc(valor)}']`})`;
+  const accion = `cerrarDetalleLb(); cambioFiltroRot('regionales', ${activo ? '[]' : `['${esc(valor)}']`})`;
   const conteo = c => Object.entries(D.retiros.reduce((o, f) => { const k = f[c] || 'Sin dato'; o[k] = (o[k] || 0) + 1; return o; }, {})).sort((a, b) => b[1] - a[1]);
   const fila = (n, v, total, color, extra) => `<div class="rz-fila"><span class="truncate" title="${esc(rotCapital(n))}">${esc(rotCapital(n))}</span>
     <span class="rot-barra"><span style="width:${(v / Math.max(1, total) * 100).toFixed(1)}%;background:${color}"></span></span>${extra || `<b>${formatNumber(v)}<small>${rotPct(v / Math.max(1, D.retiros.length) * 100)}</small></b>`}</div>`;
@@ -5199,9 +5267,10 @@ function contenidoGrupoRot(campo, valor){
     .sort((a, b) => b[1][0] - a[1][0]);
   const maxCausa = causas.length ? causas[0][1][0] : 1;
   const generos = conteo('genero');
-  const cargos = D.porGrupo('cargo_cliente').slice(0, 5);
-  const maxCargo = Math.max(1, ...cargos.map(g => g.ret));
-  const segundo = ['Ciudades', conteo('ciudad')];
+  const cargos = rotOrdenar(D.porGrupo('cargo_cliente')).slice(0, 5), maxCargo = rotMaxValido(cargos);
+  const ciudadesZ = rotOrdenar(D.porGrupo('ciudad')).slice(0, 5), maxCiuZ = rotMaxValido(ciudadesZ);
+  const filaRot = (g, max, color) => fila(g.nombre + (g.pocos ? ' ·' : ''), Math.min(g.rot || 0, max), max, g.pocos ? '#CBD5E1' : color,
+    `<b><small>${formatNumber(g.ret)} ret.</small><span class="rot-pill" style="${g.pocos ? '' : rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span></b>`);
   const antig = ROT_ANTIG.map(([d, h, n]) => [n, D.retiros.filter(f => f.dias_vinculo >= d && f.dias_vinculo < h).length, d < 90]);
   const maxAnt = Math.max(1, ...antig.map(a => a[1]));
   const kpi = (etq, valor, sub) => `<div class="rz-kpi"><p>${etq}</p><b>${valor}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
@@ -5240,9 +5309,10 @@ function contenidoGrupoRot(campo, valor){
       </div>
     </div>
     <div class="rz-bottom">
-      <div class="rz-panel"><p class="rz-tit">Cargos con más retiros</p>
-        ${cargos.length ? cargos.map(g => fila(g.nombre, g.ret, maxCargo, ROT_COLOR.retiro, `<b>${formatNumber(g.ret)}<span class="rot-pill" style="${rotTonoPill(g.rot, T.rot)}">${rotPct(g.rot)}</span></b>`)).join('') : emptyMsg('Sin datos.')}</div>
-      <div class="rz-panel"><p class="rz-tit">${segundo[0]} con más retiros</p>${lista(segundo[1], () => ROT_COLOR.ingreso, 5)}</div>
+      <div class="rz-panel"><p class="rz-tit">Rotación por cargo</p>
+        ${cargos.length ? cargos.map(g => filaRot(g, maxCargo, ROT_COLOR.retiro)).join('') : emptyMsg('Sin datos.')}</div>
+      <div class="rz-panel"><p class="rz-tit">Rotación por ciudad</p>
+        ${ciudadesZ.length ? ciudadesZ.map(g => filaRot(g, maxCiuZ, ROT_COLOR.ingreso)).join('') : emptyMsg('Sin datos.')}</div>
       <div class="rz-panel"><p class="rz-tit">Tiempo en el cargo al retirarse</p>
         ${antig.map(([n, v, t]) => fila(n, v, maxAnt, t ? ROT_COLOR.Voluntario : ROT_COLOR.rotacion)).join('')}</div>
     </div>
@@ -5300,6 +5370,7 @@ function contenidoPersonaRot(clave){
       ${dato('Cargo cliente', f.cargo_cliente)}${dato('Regional', f.regional)}${dato('Ciudad', rotCapital(f.ciudad))}
       ${dato('Antigüedad', `${formatNumber(f.dias_vinculo)} días`)}${dato('Género', f.genero)}${dato('Edad', f.rango_edad ? f.rango_edad + ' años' : '')}
     </div>
+    ${historialRutaRot(f.cedula)}
     <p class="rz-tit mt-4">Historial de vínculos</p>
     <div class="rz-vinculos">${v.map(x => `<div class="rz-vinculo ${x.estado === 'Activo' ? 'activo' : ''}">
       <div class="rz-vinculo-fechas"><b>${rotFecha(x.fecha_ingreso)}</b><span>→</span><b>${x.fecha_retiro ? rotFecha(x.fecha_retiro) : 'Hoy'}</b><small>${formatNumber(x.dias_vinculo)} días</small></div>
@@ -5408,13 +5479,15 @@ function tarjetaPendientesRot(D){
 
 // ---------- Tabla de detalle del personal ----------
 function filasDetalleRot(){
+  const mesesR = rutaActiva() ? mesesRot() : null;
   const meses = ROT.meses.length ? ROT.meses.slice().sort() : null;
   const ini = meses ? meses[0] + '-01' : '', fin = meses ? meses[meses.length - 1] + '-31' : '';
   const encontrados = ROT.texto.trim() ? new Set(personasRot(ROT.texto).map(p => p.clave)) : null;
   return ROT.filas.filter(f => coincide(ROT.cargos, f.cargo_cliente) && coincide(ROT.regionales, f.regional)
       && (!ROT.estadoDetalle || f.estado === ROT.estadoDetalle)
       && (!meses || (f.fecha_ingreso && f.fecha_ingreso <= fin && (!f.fecha_retiro || f.fecha_retiro >= ini)))
-      && (!encontrados || encontrados.has(f.cedula || f.persona)))
+      && (!encontrados || encontrados.has(f.cedula || f.persona))
+      && (!mesesR || mesesR.some(k => enEquipoRot(f, k))))
     .sort((a, b) => String(b.fecha_retiro || '9999').localeCompare(String(a.fecha_retiro || '9999')) || String(b.fecha_ingreso).localeCompare(String(a.fecha_ingreso)));
 }
 function pintarDetalleRot(){
@@ -5431,9 +5504,21 @@ function pintarDetalleRot(){
   const activos = filas.filter(f => f.estado === 'Activo').length;
   document.getElementById('rot-detalle-resumen').textContent = `${formatNumber(filas.length)} vínculos · ${formatNumber(activos)} activos · ${formatNumber(filas.length - activos)} retirados${ROT.texto.trim() ? ` · búsqueda "${ROT.texto.trim()}"` : ''}${ROT.meses.length ? ' · activos en algún momento de los meses elegidos' : ''} · Toca una fila para ver la persona`;
 }
+// Ruta, supervisor y líder del último mes con rutero en que estuvo la persona
+function asigUltimaRot(f){
+  for(const k of [...ROT.mesesRutero].reverse()){ const a = f.cedula && ROT.asig.get(`${f.cedula}|${k}`); if(a) return a; }
+  return null;
+}
+function historialRutaRot(cedula){
+  const meses = ROT.mesesRutero.map(k => [k, cedula && ROT.asig.get(`${cedula}|${k}`)]).filter(([, a]) => a);
+  if(!meses.length) return '';
+  return `<p class="rz-tit mt-4">Ruta, supervisor y líder por mes (rutero)</p>
+    <div class="rz-rutas">${meses.map(([k, a]) => `<div class="rz-kpi"><p>${rotMesLabel(k, true)}</p>
+      <b class="rz-txt">${esc(a.ruta || 'Ruta sin identificar')}</b><small title="${esc(a.supervisor || '')}">${esc(a.supervisor ? rotNombre(a.supervisor) : 'Supervisor sin identificar')}</small><small>${esc(a.lider ? rotNombre(a.lider) : '')}</small></div>`).join('')}</div>`;
+}
 function exportarDetalleRot(){
-  exportarXLSX('Detalle_Personal', ['Nombre', 'Cédula', 'Estado', 'Cargo cliente', 'Cargo corporativo', 'Regional', 'Ciudad', 'Género', 'Rango de edad', 'Fecha ingreso', 'Fecha retiro', 'Días de vínculo', 'Causa', 'Motivo', 'Tipo', 'Paz y salvo', 'Liquidación'],
-    filasDetalleRot().map(f => [f.nombre, f.cedula, f.estado, f.cargo_cliente, f.cargo_corporativo, f.regional, f.ciudad, f.genero, f.rango_edad, f.fecha_ingreso, f.fecha_retiro, f.dias_vinculo, f.causa_retiro, f.motivo_retiro, f.tipo_retiro, f.paz_y_salvo, f.liquidacion]));
+  exportarXLSX('Detalle_Personal', ['Nombre', 'Cédula', 'Estado', 'Cargo cliente', 'Cargo corporativo', 'Regional', 'Ciudad', 'Género', 'Rango de edad', 'Fecha ingreso', 'Fecha retiro', 'Días de vínculo', 'Causa', 'Motivo', 'Tipo', 'Paz y salvo', 'Liquidación', 'Ruta (último rutero)', 'Supervisor (último rutero)', 'Líder (último rutero)'],
+    filasDetalleRot().map(f => { const a = asigUltimaRot(f) || {}; return [f.nombre, f.cedula, f.estado, f.cargo_cliente, f.cargo_corporativo, f.regional, f.ciudad, f.genero, f.rango_edad, f.fecha_ingreso, f.fecha_retiro, f.dias_vinculo, f.causa_retiro, f.motivo_retiro, f.tipo_retiro, f.paz_y_salvo, f.liquidacion, a.ruta, a.supervisor, a.lider]; }));
 }
 function exportarCargosRot(){
   const D = datosRotacion(), r1 = v => v === null ? '' : Math.round(v * 10) / 10;
@@ -5468,6 +5553,60 @@ const ROT_FIGURA = {
     <rect x="5" y="31" width="8.5" height="42" rx="4.25" transform="rotate(14 9 31)"/><rect x="46.5" y="31" width="8.5" height="42" rx="4.25" transform="rotate(-14 51 31)"/>
     <rect x="19" y="90" width="9" height="58" rx="4.5"/><rect x="32" y="90" width="9" height="58" rx="4.5"/>`
 };
+// ---------- Rotación mes a mes de cada regional (una línea por regional) ----------
+function rotResaltarRegional(r){ ROT.regResaltada = ROT.regResaltada === r ? '' : r; const el = document.getElementById('rot-reg-mes'); if(el) el.outerHTML = tarjetaRegionalesMesRot(datosRotacion()); }
+function tarjetaRegionalesMesRot(D){
+  const regs = [...new Set(D.base.map(f => f.regional).filter(Boolean))].sort();
+  if(regs.length < 2) return '';
+  const meses = D.serie.map(p => p.k).filter(k => D.meses.includes(k) || !ROT.meses.length);
+  const PALETA = ['#0052CC', '#DA291C', '#059669', '#F59E0B', '#7C3AED', '#0891B2', '#DB2777', '#65A30D'];
+  const lineas = regs.map((r, i) => {
+    const sub = D.base.filter(f => f.regional === r);
+    const serie = serieRotacion(sub, false, D.enMes).filter(p => meses.includes(p.k));
+    const res = resumenRotacion(sub, D.meses, false, D.enMes);
+    return { r, color: PALETA[i % PALETA.length], serie, total: res.rot, pocos: res.pocos };
+  });
+  const sel = ROT.regResaltada && regs.includes(ROT.regResaltada) ? ROT.regResaltada : '';
+  const W = 900, H = 280, pl = 44, pr = 70, pt = 26, pb = 40, iw = W - pl - pr, ih = H - pt - pb;
+  const n = meses.length, paso = n > 1 ? iw / (n - 1) : iw;
+  const maxV = Math.max(10, Math.ceil(Math.max(0, ...lineas.flatMap(l => l.serie.map(p => p.rot || 0))) / 10) * 10);
+  const x = i => pl + (n > 1 ? paso * i : iw / 2), y = v => pt + ih * (1 - v / maxV);
+  let svg = `<svg class="rot-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Rotación mensual por regional">`;
+  for(let k = 0; k <= 4; k++){
+    const yy = pt + ih * k / 4;
+    svg += `<line x1="${pl}" x2="${W - pr}" y1="${yy}" y2="${yy}" stroke="#EEF2F7"/><text x="${pl - 8}" y="${yy + 4}" text-anchor="end" font-size="10.5" fill="#94A3B8">${Math.round(maxV * (1 - k / 4))}%</text>`;
+  }
+  meses.forEach((k, i) => { svg += `<text x="${x(i)}" y="${H - pb + 20}" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">${rotMesLabel(k)}</text>`; });
+  // Etiqueta al final de cada línea, sin que se monten entre sí
+  const finales = lineas.filter(l => l.r !== sel).map(l => { const ult = [...l.serie].reverse().find(p => p.rot !== null); return ult ? { l, y: y(ult.rot), v: ult.rot } : null; }).filter(Boolean).sort((a, b) => a.y - b.y);
+  for(let i = 1; i < finales.length; i++) if(finales[i].y - finales[i - 1].y < 13) finales[i].y = finales[i - 1].y + 13;
+  const orden = [...lineas].sort((a, b) => (a.r === sel) - (b.r === sel));
+  orden.forEach(l => {
+    const op = !sel || sel === l.r ? 1 : 0.15, pts = l.serie.map((p, i) => p.rot === null ? null : [x(i), y(p.rot), p]).filter(Boolean);
+    if(pts.length > 1) svg += `<polyline points="${pts.map(q => q[0] + ',' + q[1]).join(' ')}" fill="none" stroke="${l.color}" stroke-width="${sel === l.r ? 3.2 : 2.4}" stroke-linejoin="round" stroke-linecap="round" opacity="${op}"/>`;
+    pts.forEach(([px, py, p]) => {
+      svg += `<circle cx="${px}" cy="${py}" r="${sel === l.r ? 4.5 : 3.5}" fill="#fff" stroke="${l.color}" stroke-width="2.2" opacity="${op}"><title>${esc(l.r)} · ${rotMesLabel(p.k, true)}: ${rotPct(p.rot)} (${p.ret} retiros de ${formatNumber(p.promReal)} en promedio)</title></circle>`;
+      if(sel === l.r) svg += `<text x="${px}" y="${py - 10}" text-anchor="middle" font-size="11" font-weight="800" fill="${l.color}" stroke="#fff" stroke-width="4" paint-order="stroke">${rotPct(p.rot)}</text>`;
+    });
+  });
+  finales.forEach(({ l, y: yy, v }) => {
+    const op = !sel || sel === l.r ? 1 : 0.25;
+    svg += `<text x="${W - pr + 8}" y="${yy + 4}" font-size="10.5" font-weight="800" fill="${l.color}" opacity="${op}">${rotPct(v)}</text>`;
+  });
+  svg += '</svg>';
+  return `<div class="card p-5 sm:p-6 mb-4" id="rot-reg-mes">
+    <div class="rot-cab">
+      <div>
+        <h3 class="text-base font-bold tracking-tight font-display">Rotación mensual por regional</h3>
+        <p class="text-xs mt-0.5 font-medium muted">Cada regional sobre su propio personal · Toca una regional para resaltarla y ver sus valores</p>
+      </div>
+    </div>
+    <div class="rot-chips mb-3">${lineas.map(l => `<button type="button" class="rot-chip ${sel === l.r ? 'is-activo' : ''} ${sel && sel !== l.r ? 'apagado' : ''}" onclick="rotResaltarRegional('${esc(l.r)}')">
+      <i style="background:${l.color}"></i>${esc(l.r)}<b>${rotPct(l.total)}</b></button>`).join('')}</div>
+    <div class="rot-scroll">${svg}</div>
+  </div>`;
+}
+
 function generoRotacion(D){
   const total = D.retiros.length;
   if(!total) return emptyMsg('Sin retiros en el periodo.');
@@ -5476,7 +5615,7 @@ function generoRotacion(D){
   const otros = D.retiros.filter(f => !['Masculino', 'Femenino'].includes(f.genero)).length;
   const activosTot = D.total.fin || 1;
   const figura = g => {
-    const d = dato(g), p = d.ret / total, color = ROT_COLOR[g], id = `rot-fig-${g}`;
+    const d = dato(g), p = Math.min(1, (d.rot || 0) / 100), color = ROT_COLOR[g], id = `rot-fig-${g}`;
     return `<div class="rot-genero-item">
       <svg class="rot-figura" viewBox="0 0 60 150" aria-hidden="true">
         <defs><clipPath id="${id}">${ROT_FIGURA[g]}</clipPath></defs>
@@ -5487,9 +5626,9 @@ function generoRotacion(D){
       </svg>
       <div class="min-w-0">
         <p class="rot-genero-nombre" style="color:${color}">${g}</p>
-        <p class="rot-genero-pct font-display tabular" style="color:${color}">${rotPct(p * 100)}</p>
-        <p class="text-xs font-bold">${formatNumber(d.ret)} retiros</p>
-        <p class="text-[11px] font-medium muted mt-1">Rotación <b class="text-slate-700">${rotPct(d.rot)}</b></p>
+        <p class="rot-genero-pct font-display tabular" style="color:${color}">${rotPct(d.rot)}</p>
+        <p class="text-xs font-bold">Rotación ${D.meses.length > 1 ? 'mensual' : 'del mes'}</p>
+        <p class="text-[11px] font-medium muted mt-1"><b class="text-slate-700">${formatNumber(d.ret)}</b> retiros · ${rotPct(d.ret / total * 100)} del total</p>
         <p class="text-[11px] font-medium muted">Activos al cierre <b class="text-slate-700">${formatNumber(d.fin)}</b> (${rotPct(d.fin / activosTot * 100)})</p>
       </div>
     </div>`;
