@@ -327,15 +327,26 @@ REGLAS_MES = {
         # Se dejan de marcar solos cuando el Excel trae los datos (liquidación final)
         "pendientes": ["ventas", "devoluciones"],
     },
-    # Noviembre 2026: mismas reglas de Octubre (imagen "Indicadores Noviembre").
-    #   Ventas y Devoluciones quedan pendientes hasta que Alquería entregue la información.
+    # Noviembre 2026 (cierre definitivo): se liquidó igual que Octubre corregido:
+    #   llaves desde 80% pagan el 100% y desde 60% el 60%; Tienda Perfecta 100% desde 85%.
+    #   (La preliquidación de avance usaba 95% y 90%; el cierre del Excel confirma 80% y 85%.)
     "2026-11": {
-        "niveles": [{"desde": 95, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "niveles": [{"desde": 80, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
         "pesos": {"tp": 0.5, "ventas": 0.2, "fcdv": 0.3},
-        "tp": [{"desde": 90, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "tp": [{"desde": 85, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
         "ventas": TRAMOS_VENTAS_PROPORCIONAL,
         "fcdv": TRAMOS_SOLO_100,
         "pendientes": ["ventas", "devoluciones"],
+    },
+    # Diciembre 2026: mismas reglas del cierre de Noviembre. Avance al viernes 11 de diciembre;
+    #   las Ventas quedan pendientes hasta que Alquería entregue la información.
+    "2026-12": {
+        "niveles": [{"desde": 80, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "pesos": {"tp": 0.5, "ventas": 0.2, "fcdv": 0.3},
+        "tp": [{"desde": 85, "factor": 1.0}, {"desde": 60, "factor": 0.6}],
+        "ventas": TRAMOS_VENTAS_PROPORCIONAL,
+        "fcdv": TRAMOS_SOLO_100,
+        "pendientes": ["ventas"],
     },
 }
 
@@ -1448,4 +1459,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    

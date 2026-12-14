@@ -43,9 +43,9 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
-MODO_REEMPLAZO = "MES"      # "MES" o "TODO"
+MODO_REEMPLAZO = "MES"      
 
-MODO_PRUEBA = False         # True = sube solo unas filas por tabla
+MODO_PRUEBA = False         
 REGISTROS_PRUEBA = 20
 
 BATCH_SIZE = 500
